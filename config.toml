@@ -182,5 +182,6 @@ model = "openai/gpt-oss-120b"  # same free-tier limits as gpt-oss-20b, better ju
 reasoning_effort = "low"
 max_jobs = 15                # top jobs rated in one request
 min_fit = 5                  # rating (0-10) a job needs to reach the digest
-description_chars = 600      # posting text per job; keeps one request under Groq's free 8k tokens/minute
+description_chars = 600      # posting text per job in a full request; keeps it under Groq's free 8k tokens/minute
+max_description_chars = 3000 # fewer jobs share that budget (max_jobs × description_chars), up to this much each
 max_completion_tokens = 2000

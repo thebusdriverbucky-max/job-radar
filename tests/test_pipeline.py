@@ -8,9 +8,9 @@ import pytest
 
 from job_radar.__main__ import pages_to_read, pick_digest, pick_shortlist, select_new
 from job_radar.config import Config
-from job_radar.llm import Verdict, apply, excerpt, rank
+from job_radar.llm import Verdict, apply, excerpt, rank, text_per_job
 from job_radar.models import Candidate, Job
-from job_radar.notify import Summary, pack_messages, send_telegram, telegram_messages
+from job_radar.notify import TELEGRAM_LIMIT, Summary, pack_messages, send_telegram, telegram_messages
 from job_radar.sources import enrich, fetch_ergodotisi
 from job_radar.state import SeenJobs
 
@@ -153,13 +153,34 @@ def test_excerpt_keeps_requirements():
     assert short.startswith("About us.") and "Requirements: TypeScript" in short
 
 
+@pytest.mark.parametrize("heading", [
+    "The ideal candidate for the role",
+    "Your profile",
+    "What you'll bring",
+    "Що для нас важливо",
+    "Для цього знадобляться такі навички та досвід",
+    "Что мы ожидаем от тебя",
+    "Das bringst du mit",
+    "ΑΠΑΙΤΗΣΕΙΣ",
+])
+def test_excerpt_finds_requirements_under_other_headings(heading):
+    text = "About us. " * 50 + f"{heading}:\n3+ years with React." + " Benefits." * 50
+    assert "3+ years with React" in excerpt(text, 300)
+
+
+@pytest.mark.parametrize(("jobs", "chars"), [(1, 3000), (3, 3000), (4, 2250), (15, 600), (20, 600)])
+def test_fewer_jobs_get_more_text_for_the_same_budget(jobs, chars):
+    cfg = Config.model_validate({"llm": {"max_jobs": 15, "description_chars": 600, "max_description_chars": 3000}})
+    assert text_per_job(jobs, cfg.llm) == chars
+
+
 def test_pack_messages_never_splits_a_block():
     assert pack_messages(["a" * 40, "b" * 40, "c" * 40], 90) == ["a" * 40 + "\n\n" + "b" * 40, "c" * 40]
 
 
 def test_telegram_message_escapes_html():
     cand = Candidate(job(title="Dev <TS> & AI"), score=9, fit=8, reason="Стек совпадает")
-    summary = Summary(sources=[], new=1, rejected=Counter(), shortlisted=1, llm_used=True, dismissed=0, digest=[cand])
+    summary = Summary(sources=[], new=1, rejected=Counter(), shortlisted=1, llm_used=True, dismissed=[], digest=[cand])
     [message] = telegram_messages(summary)
     assert "Dev &lt;TS&gt; &amp; AI" in message and "fit 8/10" in message and "<i>Стек совпадает</i>" in message
 
@@ -168,7 +189,7 @@ def test_telegram_digest_has_sections_and_flags():
     remote = Candidate(job("r"), fit=7, bonus=["stripe", "mcp"], warnings=["low reply rate"])
     local = Candidate(job("c", title="Node Developer", track="cyprus", work_mode="hybrid", location="Larnaca"), fit=6)
     gig = Candidate(job("g", title="AI Trainer"), gig=True, score=3)
-    summary = Summary(sources=[], new=3, rejected=Counter(), shortlisted=2, llm_used=False, dismissed=0,
+    summary = Summary(sources=[], new=3, rejected=Counter(), shortlisted=2, llm_used=False, dismissed=[],
                       digest=[remote, local, gig], enriched=4)
     [message] = telegram_messages(summary)
     assert message.startswith("<b>Job Radar</b> · 1 remote · 1 Cyprus · 1 gig\n\n<b>Remote</b>\n\n<b>1.</b> ")
@@ -179,8 +200,46 @@ def test_telegram_digest_has_sections_and_flags():
 
 
 def test_empty_digest_message():
-    summary = Summary(sources=[], new=0, rejected=Counter(), shortlisted=0, llm_used=False, dismissed=0, digest=[])
+    summary = Summary(sources=[], new=0, rejected=Counter(), shortlisted=0, llm_used=False, dismissed=[], digest=[])
     assert telegram_messages(summary) == ["<b>Job Radar</b> · nothing new matched this time"]
+
+
+def test_digest_ends_with_what_the_llm_turned_down():
+    kept = Candidate(job("k"), fit=8)
+    close = Candidate(job("a", title="Senior <React> Developer"), fit=4, reason="Senior, 5+ лет")
+    far = Candidate(job("b", title="Go Engineer", company="", track="cyprus"), fit=1, reason="Go")
+    summary = Summary(sources=[], new=3, rejected=Counter(), shortlisted=3, llm_used=True,
+                      dismissed=[far, close], digest=[kept])
+    [message] = telegram_messages(summary)
+    quote = message[message.index("<blockquote expandable>"):]  # Telegram shows it collapsed
+    assert quote.startswith("<blockquote expandable><b>Turned down by the LLM: 2</b>")
+    assert quote.index("fit 4") < quote.index("fit 1")  # closest calls first
+    assert "Senior &lt;React&gt; Developer</a> — Acme\n<i>Senior, 5+ лет</i>" in quote
+    assert "Go Engineer</a> · Cyprus" in quote and quote.endswith("</blockquote>")
+    assert "LLM kept 1 of 3" in summary.stats()
+
+
+def test_a_long_turned_down_list_is_cut_to_one_message():
+    cands = [Candidate(job(str(n), title="Developer " + "x" * 80), fit=3, reason="мимо " * 30) for n in range(15)]
+    summary = Summary(sources=[], new=15, rejected=Counter(), shortlisted=15, llm_used=True,
+                      dismissed=cands, digest=[])
+    quote = telegram_messages(summary)[-1]
+    quote = quote[quote.index("<blockquote"):]
+    assert len(quote) <= TELEGRAM_LIMIT and quote.endswith(" more</blockquote>")
+
+
+def test_silent_messages_arrive_without_a_sound(monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:secret")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "42")
+    payloads = []
+
+    def handler(request):
+        payloads.append(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    call_with(handler, send_telegram, ["loud"])
+    call_with(handler, send_telegram, ["quiet"], True)
+    assert "disable_notification" not in payloads[0] and payloads[1]["disable_notification"] is True
 
 
 def test_seen_jobs_round_trip_and_expiry(tmp_path):

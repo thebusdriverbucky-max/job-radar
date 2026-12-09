@@ -25,7 +25,7 @@ class Summary:
     rejected: Counter[str]
     shortlisted: int
     llm_used: bool
-    dismissed: int
+    dismissed: list[Candidate]  # rated below min_fit by the LLM
     digest: list[Candidate]
     enriched: int = 0  # job pages read for what the feeds leave out
 
@@ -41,7 +41,7 @@ class Summary:
         boards = ", ".join(f"{s.name} FAILED" if s.error else f"{s.name} {s.count}" for s in self.sources)
         rejected = ", ".join(f"{rule} {n}" for rule, n in self.rejected.most_common()) or "none"
         if self.llm_used:
-            llm = f"LLM kept {self.shortlisted - self.dismissed} of {self.shortlisted}"
+            llm = f"LLM kept {self.shortlisted - len(self.dismissed)} of {self.shortlisted}"
         else:
             llm = "LLM off, ranked by keywords"
         pages = f" · job pages: {self.enriched}" if self.enriched else ""
@@ -79,6 +79,8 @@ def telegram_messages(summary: Summary) -> list[str]:
             if n == 1 and len(sections) > 1:
                 block = f"<b>{_heading(name)}</b>\n\n{block}"  # one block, so a message never ends on a heading
             blocks.append(block)
+    if summary.dismissed:
+        blocks.append(_telegram_dismissed(summary.dismissed, TELEGRAM_LIMIT))
     return pack_messages(blocks, TELEGRAM_LIMIT)
 
 
@@ -97,6 +99,33 @@ def _telegram_job(n: int, cand: Candidate) -> str:
     return "\n".join(lines)
 
 
+def _telegram_dismissed(cands: list[Candidate], limit: int) -> str:
+    """What the LLM turned down, closest calls first, in a quote Telegram shows collapsed.
+
+    It fits one message: when it wouldn't, the rest are only counted.
+    """
+    esc = html.escape
+    parts = [f"<b>Turned down by the LLM: {len(cands)}</b>"]
+    ranked = sorted(cands, key=lambda c: (c.fit or 0, c.score), reverse=True)
+    for n, cand in enumerate(ranked):
+        job = cand.job
+        company = f" — {esc(job.company[:40])}" if job.company else ""
+        where = " · Cyprus" if job.track == "cyprus" else " · gig" if cand.gig else ""
+        part = f'fit {cand.fit} · <a href="{esc(job.url)}">{esc(job.title[:90])}</a>{company}{where}'
+        if cand.reason:
+            part += f"\n<i>{esc(cand.reason[:150])}</i>"
+        more = f"… and {len(ranked) - n} more"
+        if len(_quote([*parts, part, more])) > limit:
+            parts.append(more)
+            break
+        parts.append(part)
+    return _quote(parts)
+
+
+def _quote(parts: list[str]) -> str:
+    return "<blockquote expandable>" + "\n\n".join(parts) + "</blockquote>"
+
+
 def pack_messages(blocks: list[str], limit: int) -> list[str]:
     """Join blocks into as few messages as possible without splitting a block."""
     messages: list[str] = []
@@ -108,7 +137,8 @@ def pack_messages(blocks: list[str], limit: int) -> list[str]:
     return messages
 
 
-async def send_telegram(client: httpx.AsyncClient, messages: list[str]) -> None:
+async def send_telegram(client: httpx.AsyncClient, messages: list[str], silent: bool = False) -> None:
+    """Send the messages in order; `silent` ones arrive without a notification sound."""
     token = os.environ.get("TELEGRAM_BOT_TOKEN")
     chat_id = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat_id:
@@ -123,6 +153,8 @@ async def send_telegram(client: httpx.AsyncClient, messages: list[str]) -> None:
             "parse_mode": "HTML",
             "link_preview_options": {"is_disabled": True},
         }
+        if silent:
+            payload["disable_notification"] = True
         resp = await _post(client, url, payload)
         if resp.status_code == 429:
             await asyncio.sleep(resp.json().get("parameters", {}).get("retry_after", 5))

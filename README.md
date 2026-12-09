@@ -30,6 +30,10 @@ Gigs
 micro1 · Worldwide · Contract
 Himalayas · fit 6/10
 Per-task AI training, TypeScript tasks
+
+Turned down by the LLM: 1  (collapsed until tapped)
+fit 4 · Senior Frontend Engineer — Initech
+Senior title, 5+ years of React
 ```
 
 ## How it works
@@ -48,8 +52,8 @@ Per-task AI training, TypeScript tasks
 
    The remaining jobs earn points for stack keywords. Paid-per-task gigs, such as AI training, skip the level rules and get a section of their own.
 4. **Read job pages.** Djinni's RSS and ergodotisi's list leave out the years of experience, the countries, the recruiter's reply rate and the first publication date. For up to 40 jobs that pass, or nearly pass, the bot reads the job's page and screens it again.
-5. **Rate.** The top 15 go to an LLM in one request; Cyprus jobs and gigs keep up to 5 and 3 of those places. The default is `gpt-oss-120b` on Groq's free tier. The LLM rates each job's fit from 0 to 10 and gives a one-line reason. Keywords with a `fit_bonus` in [config.toml](config.toml), such as Stripe, webhooks or MCP, add a point to the fit of a job that passes; a recruiter who rarely replies, or hasn't replied for 30 days, takes one off. If no key is set or the call fails, the digest falls back to the keyword ranking.
-6. **Send.** The digest goes to Telegram in up to three sections: Remote, Cyprus and Gigs. Sent jobs, and jobs the LLM rejected, are stored in the Actions cache, so the same job never arrives twice.
+5. **Rate.** The top 15 go to an LLM in one request; Cyprus jobs and gigs keep up to 5 and 3 of those places. The default is `gpt-oss-120b` on Groq's free tier. The LLM rates each job's fit from 0 to 10 and gives a one-line reason. It reads the start of each posting and its requirements: 600 characters a job when all 15 places are taken, and up to 3,000 when fewer jobs share the same budget. Keywords with a `fit_bonus` in [config.toml](config.toml), such as Stripe, webhooks or MCP, add a point to the fit of a job that passes; a recruiter who rarely replies, or hasn't replied for 30 days, takes one off. If no key is set or the call fails, the digest falls back to the keyword ranking.
+6. **Send.** The digest goes to Telegram in up to three sections: Remote, Cyprus and Gigs. Jobs the LLM turned down follow in a collapsed quote with their fit and reason, so you can check its judgement. A run that has only turned-down jobs sends them without a notification sound. Sent jobs, and jobs the LLM turned down, are stored in the Actions cache, so the same job never arrives twice.
 
 ## Setup
 
@@ -112,7 +116,7 @@ Then register the board in `SOURCES` and `LABELS`.
 - **GitHub Actions** is free for public repos on standard runners. In a private repo, each run bills about one minute, because GitHub rounds every job up to a full minute. Four runs a day come to roughly 124 of the Free plan's 2,000 minutes a month.
 - **Scheduled runs** may start late, or be skipped, when GitHub is under load.
 - **Inactive public repos:** GitHub disables scheduled workflows after 60 days without repository activity. A commit, or re-enabling the workflow, brings them back.
-- **Groq free tier:** each run makes one request. The prompt size (`max_jobs` × `description_chars`) keeps that request under the 8k tokens per minute that the free tier allows for `gpt-oss-120b`.
+- **Groq free tier:** each run makes one request. Its posting text is at most `max_jobs` × `description_chars` characters, however many jobs share it, which keeps the request under the 8k tokens per minute that the free tier allows for `gpt-oss-120b`.
 - **Seen-jobs state** is a few KB in the Actions cache. GitHub deletes cache entries unused for 7 days. Every run reads and writes the cache, so it only expires if the bot stops running for that long.
 
 ## Privacy

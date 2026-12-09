@@ -14,7 +14,7 @@ import re
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
-from .config import Config
+from .config import Config, LlmConfig
 from .models import Candidate
 
 log = logging.getLogger(__name__)
@@ -39,8 +39,12 @@ Reply with JSON only: {{"jobs": [{{"id": "<id>", "fit": <0-10>, "reason": "<text
 
 # Where postings usually list what they need; the opening lines are mostly about the company.
 _REQUIREMENTS = re.compile(
-    r"requirements|qualifications|you have|you'll need|you will need|what we.re looking for|"
-    r"must have|skills|вимоги|требования",
+    r"requirements|qualifications|you have|you'll need|you will need|what we.re looking for|must have|skills|"
+    r"ideal candidate|your profile|what you(?:.?ll)? bring|who you are|about you\b|"
+    r"вимоги|навички|що для нас важливо|очікуємо|очікуван|"  # Ukrainian
+    r"требования|навыки|что для нас важно|ожидаем|ожидани|"  # Russian
+    r"anforderungen|dein profil|ihr profil|bringst du mit|mitbring|"  # German
+    r"απαιτ[ηή]σεις|προσ[οό]ντα",  # Greek, as Cyprus boards write it
     re.IGNORECASE,
 )
 
@@ -70,6 +74,13 @@ def excerpt(text: str, limit: int) -> str:
     if not match:
         return text[:limit]
     return f"{text[:head]} … {text[match.start():match.start() + limit - head]}"
+
+
+def text_per_job(jobs: int, cfg: LlmConfig) -> int:
+    """Posting text each job gets: a full request's budget (max_jobs × description_chars) shared among
+    the jobs actually sent, so a short shortlist reads more of every posting for the same tokens."""
+    shared = cfg.max_jobs * cfg.description_chars // max(jobs, 1)
+    return max(cfg.description_chars, min(cfg.max_description_chars, shared))
 
 
 def _job_entry(job_id: str, cand: Candidate, chars: int) -> dict:
@@ -102,7 +113,8 @@ async def rank(client: httpx.AsyncClient, shortlist: list[Candidate], cfg: Confi
     if not shortlist:
         return {}
     by_id = {f"j{i}": cand for i, cand in enumerate(shortlist, 1)}  # short ids save tokens
-    jobs = [_job_entry(job_id, cand, cfg.llm.description_chars) for job_id, cand in by_id.items()]
+    chars = text_per_job(len(by_id), cfg.llm)
+    jobs = [_job_entry(job_id, cand, chars) for job_id, cand in by_id.items()]
     profile = os.environ.get("LLM_PROFILE") or cfg.profile.summary
     system = SYSTEM_PROMPT.format(profile=profile.strip(), language=cfg.profile.reason_language)
     body: dict = {

@@ -101,7 +101,7 @@ async def run(cfg: Config, dry_run: bool) -> int:
             rejected=rejected,
             shortlisted=len(shortlist),
             llm_used=verdicts is not None,
-            dismissed=len(dismissed),
+            dismissed=dismissed,
             digest=digest,
             enriched=len(enriched),
         )
@@ -109,9 +109,10 @@ async def run(cfg: Config, dry_run: bool) -> int:
         notify.write_github_summary(notify.markdown_report(summary))
         if dry_run:
             return 0
-        if digest or cfg.run.notify_empty:
+        if digest or dismissed or cfg.run.notify_empty:
             try:
-                await notify.send_telegram(client, notify.telegram_messages(summary))
+                # Turned-down jobs alone are worth a look, not a ping: runs often land at night.
+                await notify.send_telegram(client, notify.telegram_messages(summary), silent=not digest)
             except (httpx.HTTPError, RuntimeError) as exc:
                 log.error("Sending the digest failed: %s", sources.describe_error(exc))
                 return 1  # state stays as it was, so the next run retries these jobs

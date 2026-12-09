@@ -89,6 +89,7 @@ class LlmConfig(Section):
     max_jobs: int = 15
     min_fit: int = 5
     description_chars: int = 900
+    max_description_chars: int = 3000
     max_completion_tokens: int = 2000
 
 
