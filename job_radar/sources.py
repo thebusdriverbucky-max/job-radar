@@ -672,8 +672,10 @@ def parse_telegram(page: str, headline_terms: list[str]) -> list[Job]:
 
 # --- Fetchers --------------------------------------------------------------------
 
+# httpx replaces the URL's own query string with `params` even when they're empty,
+# so they're only passed when there are some ("?categories[]=…" in a configured URL must survive).
 async def _json(client: httpx.AsyncClient, url: str, **params: str | int) -> object:
-    resp = await client.get(url, params=params)
+    resp = await client.get(url, params=params or None)
     resp.raise_for_status()
     return resp.json()
 
@@ -685,7 +687,7 @@ async def _rss(client: httpx.AsyncClient, url: str) -> list[ElementTree.Element]
 
 
 async def _page(client: httpx.AsyncClient, url: str, **params: str | int) -> str:
-    resp = await client.get(url, params=params, headers={"Accept-Language": "en"})
+    resp = await client.get(url, params=params or None, headers={"Accept-Language": "en"})
     resp.raise_for_status()
     return resp.text
 

@@ -11,7 +11,7 @@ from job_radar.config import Config
 from job_radar.llm import Verdict, apply, excerpt, rank
 from job_radar.models import Candidate, Job
 from job_radar.notify import Summary, pack_messages, send_telegram, telegram_messages
-from job_radar.sources import enrich
+from job_radar.sources import enrich, fetch_ergodotisi
 from job_radar.state import SeenJobs
 
 NOW = datetime(2026, 11, 1, 12, tzinfo=UTC)
@@ -87,6 +87,20 @@ def test_enrich_reads_pages_and_keeps_jobs_whose_page_failed():
     assert list(enriched) == ["djinni:1", "djinni:2"]  # page 3 failed
     assert enriched["djinni:1"].posted_at == datetime(2025, 9, 30, 12, tzinfo=UTC)  # renewed since
     assert enriched["djinni:2"].posted_at == later  # same day: the feed's time is kept
+
+
+def test_search_url_keeps_its_filter():
+    # httpx drops a URL's own query string when it's also given empty params.
+    urls = []
+
+    def handler(request):
+        urls.append(str(request.url))
+        return httpx.Response(200, text="")
+
+    url = "https://ergodotisi.com/en-CY/jobs?categories%5B%5D=88269507"
+    cfg = Config.model_validate({"sources": {"ergodotisi_urls": [url]}})
+    assert call_with(handler, fetch_ergodotisi, cfg) == []
+    assert urls == [url]
 
 
 def test_apply_ranks_by_fit_and_splits_off_low_fit():
