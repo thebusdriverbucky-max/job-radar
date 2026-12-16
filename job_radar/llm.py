@@ -29,9 +29,15 @@ Give 0-2 when the job needs relocation, a location or work permit the candidate 
 a main stack outside JavaScript/TypeScript, 4 or more years of experience, or a work format the rules below rule out.
 Give at most 4 when the title says Senior, Lead or Staff ("Middle/Senior" is fine), the main backend is Python or Go, \
 or the frontend is React Native, Angular or Vue.
-Work format: fully remote. Jobs marked "track": "cyprus" are in Cyprus, where the candidate lives: on-site or hybrid \
-is fine near their home (see Candidate), anywhere else in Cyprus only fully remote. "format", when given, \
-is the work format the board states.
+Work format: fully remote. Jobs marked "track": "cyprus" or "bridge" are in Cyprus, where the candidate lives: \
+on-site or hybrid is fine near their home (see Candidate), anywhere else in Cyprus only fully remote. \
+"format", when given, is the work format the board states.
+"track": "bridge" marks an entry-level job outside development that the candidate would take for income and \
+local work experience while looking for a developer job. The stack and title rules above don't apply to it. \
+Rate it on how realistic it is to get without experience in that role (0-3 when it asks for more than 2 years \
+of it, a degree they don't have or a licence other than a category B driving licence) and how much of their \
+background it uses: IT-adjacent work such as technical support, QA, CRM or tech recruiting first, then compliance, \
+legal and office work. Shift work and part-time are fine. Its "reason" names what in their background fits.
 "gig": true marks paid-per-task side work such as AI training: rate it on skills alone.
 "level" and "years", when given, are the seniority and the years of experience the board states.
 "reason": in {language}, at most 15 words, the deciding factor.
@@ -94,7 +100,7 @@ def _job_entry(job_id: str, cand: Candidate, chars: int) -> dict:
         "salary": job.salary,
     }
     extras = {  # only what the board actually says, to save tokens
-        "track": job.track if job.track != "remote" else None,
+        "track": "bridge" if cand.bridge else job.track if job.track != "remote" else None,
         "gig": True if cand.gig else None,
         "format": job.work_mode or None,
         "level": job.level or None,

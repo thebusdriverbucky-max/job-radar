@@ -35,6 +35,9 @@ LABELS = {
     "dou_cy": "DOU Cyprus",
     "djinni": "Djinni",
     "ergodotisi": "ergodotisi",
+    "workable": "Workable",
+    "carierista": "Carierista",
+    "kariera": "Kariera.com.cy",
     "telegram": "Telegram",
 }
 
@@ -582,8 +585,9 @@ def parse_ergodotisi(page: str, now: datetime) -> list[Job]:
     return jobs
 
 
-def parse_ergodotisi_page(page: str) -> dict:
-    """What an ergodotisi job page adds to its card: the full text, the exact date, the company's full name."""
+def parse_ld_page(page: str) -> dict:
+    """What a job page's JSON-LD adds to its card (ergodotisi, Carierista): the full text, the exact date,
+    the company's full name, the years of experience."""
     ld = job_posting_ld(page)
     found: dict = {}
     if text := html_to_text(ld.get("description")):
@@ -595,6 +599,138 @@ def parse_ergodotisi_page(page: str) -> dict:
     if (years := _ld_years(ld)) is not None:
         found["min_years"] = years
     return found
+
+
+_WORKABLE_STATE = re.compile(r"initialState:\s*")
+_WORKABLE_MODES = {"remote": "remote", "hybrid": "hybrid", "on_site": "on-site"}
+
+
+def parse_workable(page: str) -> list[Job]:
+    """Jobs from a jobs.workable.com search page, which embeds the results it was rendered with.
+
+    A job posted once per town comes once, with every town in its location.
+    """
+    start = _WORKABLE_STATE.search(page)
+    try:
+        state, _ = json.JSONDecoder().raw_decode(page, start.end()) if start else ({}, 0)
+        items = state["api/v1/jobs"]["data"]["jobs"] if state else []
+    except (ValueError, KeyError, TypeError):
+        return []
+    jobs: dict[tuple[str, str], Job] = {}
+    for item in items:
+        if not isinstance(item, dict) or not item.get("title") or not item.get("url"):
+            continue
+        company = strip_html((item.get("company") or {}).get("title"))
+        places = [p for p in item.get("locations") or [] if isinstance(p, str) and p != "TELECOMMUTE"]
+        if same := jobs.get((company, item["title"])):
+            same.location = _places([same.location, *places])
+            continue
+        text = "\n".join(filter(None, (html_to_text(item.get(key)) for key in ("description", "requirementsSection"))))
+        jobs[(company, item["title"])] = Job(
+            source="workable",
+            id=str(item.get("id") or item["url"]),
+            title=strip_html(item["title"]),
+            company=company,
+            url=item["url"],
+            location=_places(places),
+            tags=_tags(item.get("department") or ""),
+            description=text,
+            posted_at=parse_date(item.get("created")),
+            employment=item.get("employmentType") or "",
+            track="cyprus",
+            work_mode=_WORKABLE_MODES.get(item.get("workplace") or "", ""),
+        )
+    return list(jobs.values())
+
+
+def _places(places: list[str]) -> str:
+    """"Limassol, Limassol, Cyprus" and "Larnaca, Larnaca, Cyprus" → "Limassol, Cyprus, Larnaca"."""
+    return ", ".join(dict.fromkeys(part.strip() for place in places for part in place.split(",") if part.strip()))
+
+
+_CAR_LINK = re.compile(
+    r'<a href="(https://www\.carierista\.com/en/jobs/(\d+)/[^"?]*)[^"]*" class="job-title">(.*?)</a>', re.DOTALL
+)
+_CAR_AGO = re.compile(r'<div class="job-meta">\s*<span>(.*?)</span>', re.DOTALL)
+_CAR_DETAIL = re.compile(r'<span class="job-(type|salary)">(.*?)</span>', re.DOTALL)
+_CAR_PLACE = re.compile(r'<span class="job-location">(.*?)</span>', re.DOTALL)
+_CAR_TAG = re.compile(r'class="job-tag">(.*?)</a>', re.DOTALL)
+_CAR_COMPANY = re.compile(r'class="company-name">(.*?)</div>', re.DOTALL)
+_CAR_MODES = {"on site": "on-site", "on-site": "on-site", "remote": "remote", "hybrid": "hybrid"}
+
+
+def parse_carierista(page: str, now: datetime) -> list[Job]:
+    """Job cards from a carierista.com search page; the text comes from each job's page."""
+    jobs = []
+    for card in page.split('<div class="job-card')[1:]:
+        if not (link := _CAR_LINK.search(card)):
+            continue
+        salary, employment, mode = "", "", ""
+        for kind, raw in _CAR_DETAIL.findall(card):
+            item = strip_html(raw)
+            if kind == "salary" or re.search(r"[€$£]", item):
+                salary = item
+            elif "salary" not in item.lower():  # "Salary not disclosed"
+                employment, _, way = item.partition(" / ")  # "Full time / On site"
+                mode = _CAR_MODES.get(way.strip().lower(), "")
+        ago, place, company = _CAR_AGO.search(card), _CAR_PLACE.search(card), _CAR_COMPANY.search(card)
+        jobs.append(Job(
+            source="carierista",
+            id=link.group(2),
+            title=strip_html(link.group(3)),
+            company=strip_html(company.group(1)) if company else "",
+            url=link.group(1),
+            location=strip_html(place.group(1)) if place else "",
+            tags=[strip_html(tag) for tag in _CAR_TAG.findall(card)],
+            posted_at=parse_ago(strip_html(ago.group(1)), now) if ago else None,
+            salary=salary,
+            employment=employment,
+            track="cyprus",
+            work_mode=mode,
+        ))
+    return jobs
+
+
+_KAR_ID = re.compile(r"\bpost-(\d+)\b")
+_KAR_URL = re.compile(r'data-url="([^"]+)"')
+_KAR_TITLE = re.compile(r'<h3 class="loop-item-title[^"]*"[^>]*>\s*<a[^>]*>(.*?)</a>', re.DOTALL)
+# Company, type, places and categories are links to the board's own lists.
+_KAR_COMPANY = re.compile(r'href="[^"]*/employers/[^"]*"[^>]*>(.*?)</a>', re.DOTALL)
+_KAR_TYPE = re.compile(r'href="[^"]*/job-type/[^"]*"[^>]*>(.*?)</a>', re.DOTALL)
+_KAR_PLACES = re.compile(r'href="[^"]*/job-location/[^"]*"[^>]*>(.*?)</a>', re.DOTALL)
+_KAR_CATEGORY = re.compile(r'href="[^"]*/job-category/[^"]*"[^>]*>(.*?)</a>', re.DOTALL)
+_KAR_TIME = re.compile(r'<time class="entry-date" datetime="([^"]+)"')
+_KAR_TEXT = re.compile(r'itemprop="description"[^>]*>(.*?)<div class="job-action', re.DOTALL)
+
+
+def parse_kariera(page: str) -> list[Job]:
+    """Job cards from a kariera.com.cy listing; the text comes from each job's page."""
+    jobs = []
+    for card in re.split(r"<article\b", page)[1:]:
+        card = card.split("</article>")[0]
+        job_id, url, title = _KAR_ID.search(card), _KAR_URL.search(card), _KAR_TITLE.search(card)
+        if not (job_id and url and title):
+            continue
+        company, kind, posted = _KAR_COMPANY.search(card), _KAR_TYPE.search(card), _KAR_TIME.search(card)
+        jobs.append(Job(
+            source="kariera",
+            id=job_id.group(1),
+            title=strip_html(title.group(1)),
+            company=strip_html(company.group(1)) if company else "",
+            url=html.unescape(url.group(1)),
+            location=", ".join(strip_html(place) for place in _KAR_PLACES.findall(card)),
+            tags=[strip_html(tag) for tag in _KAR_CATEGORY.findall(card)],
+            posted_at=parse_date(posted.group(1)) if posted else None,
+            employment=strip_html(kind.group(1)) if kind else "",
+            track="cyprus",
+        ))
+    return jobs
+
+
+def parse_kariera_page(page: str) -> dict:
+    """The full text from a kariera.com.cy job page."""
+    text = _KAR_TEXT.search(page)
+    return {"description": html_to_text(text.group(1))} if text and html_to_text(text.group(1)) else {}
 
 
 _TG_WRAP = '<div class="tgme_widget_message_wrap'
@@ -611,6 +747,7 @@ _TG_PREFIX = re.compile(
     r"open position|position)\s*[:|–—-]\s*",
     re.IGNORECASE,
 )
+_TG_ITEM = re.compile(r"[-–—•·*]")  # a list item, not a headline; emoji bullets are gone by then
 _TG_PLACE_LABEL = re.compile(r"^\W*(?:location|локация|локація|город|місто|city)\s*:\s*", re.IGNORECASE)
 _TG_PIN = "\N{ROUND PUSHPIN}"
 # Emoji, their modifiers and the invisible joiners between them.
@@ -642,8 +779,12 @@ def _tg_place(line: str) -> str:
     return text.strip(" |:-–—")[:80]
 
 
-def parse_telegram(page: str, headline_terms: list[str]) -> list[Job]:
-    """Posts from a channel's t.me/s/ web preview. The headline is the first line that names a role."""
+def parse_telegram(page: str, headline_terms: list[str], fallback_terms: list[str] | None = None) -> list[Job]:
+    """Posts from a channel's t.me/s/ web preview.
+
+    The headline is the first line that names a role from `headline_terms`, else the first that names one from
+    `fallback_terms` and isn't a list item: those are duties ("- Build partnerships with PSPs").
+    """
     jobs = []
     for chunk in page.split(_TG_WRAP)[1:]:
         post, text = _TG_POST.search(chunk), _TG_TEXT.search(chunk)
@@ -654,7 +795,10 @@ def parse_telegram(page: str, headline_terms: list[str]) -> list[Job]:
         if not lines:
             continue
         top = [_TG_PREFIX.sub("", line) for line in lines[:5]]
-        headline = next((line for line in top if len(line) <= 120 and find_any(line, headline_terms)), top[0])
+        short = [line for line in top if len(line) <= 120]
+        named = (line for line in short if find_any(line, headline_terms))
+        fallback = (line for line in short if not _TG_ITEM.match(line) and find_any(line, fallback_terms or []))
+        headline = next(named, None) or next(fallback, top[0])
         posted = _TG_TIME.search(chunk)
         jobs.append(Job(
             source="telegram",
@@ -775,10 +919,66 @@ async def fetch_djinni(client: httpx.AsyncClient, cfg: Config) -> list[Job]:
     return await _feeds(client, cfg.sources.djinni_feeds, parse_djinni)
 
 
+def _query_page(url: str, n: int) -> str:
+    return f"{url}{'&' if '?' in url else '?'}page={n}"
+
+
+def _path_page(url: str, n: int) -> str:
+    return f"{url.rstrip('/')}/page/{n}/"
+
+
+async def _search(
+    client: httpx.AsyncClient, url: str, page_url: Callable[[str, int], str], parse: Callable[[str], list[Job]],
+    since: datetime, pages: int,
+) -> list[Job]:
+    """A search's results, page by page, until they reach postings older than `since` or `pages` run out.
+
+    Boards list the newest first, after a few promoted postings, so the last card on a page is its oldest.
+    """
+    jobs: list[Job] = []
+    for n in range(1, pages + 1):
+        try:
+            found = parse(await _page(client, url if n == 1 else page_url(url, n)))
+        except httpx.HTTPError as exc:
+            if n == 1:
+                raise
+            log.warning("Page %d of a search failed: %s", n, describe_error(exc))
+            break
+        jobs += found
+        oldest = found[-1].posted_at if found else None
+        if not found or (oldest and oldest < since):
+            break
+    return jobs
+
+
+async def _searches(
+    client: httpx.AsyncClient, cfg: Config, urls: list[str], page_url: Callable[[str, int], str],
+    parse: Callable[[str], list[Job]],
+) -> list[Job]:
+    since = datetime.now(UTC) - timedelta(days=cfg.run.max_age_days)
+    pages = cfg.sources.search_pages
+    results = await _gather_ok(_search(client, url, page_url, parse, since, pages) for url in urls)
+    return _unique(job for jobs in results for job in jobs)
+
+
 async def fetch_ergodotisi(client: httpx.AsyncClient, cfg: Config) -> list[Job]:
-    pages = await _gather_ok(_page(client, url) for url in cfg.sources.ergodotisi_urls)
-    now = datetime.now(UTC)
-    return _unique(job for page in pages for job in parse_ergodotisi(page, now))
+    parse = partial(parse_ergodotisi, now=datetime.now(UTC))
+    return await _searches(client, cfg, cfg.sources.ergodotisi_urls, _query_page, parse)
+
+
+async def fetch_workable(client: httpx.AsyncClient, cfg: Config) -> list[Job]:
+    # One page each: their robots.txt keeps bots off query strings, and the next page needs one.
+    pages = await _gather_ok(_page(client, url) for url in cfg.sources.workable_urls)
+    return _unique(job for page in pages for job in parse_workable(page))
+
+
+async def fetch_carierista(client: httpx.AsyncClient, cfg: Config) -> list[Job]:
+    parse = partial(parse_carierista, now=datetime.now(UTC))
+    return await _searches(client, cfg, cfg.sources.carierista_urls, _query_page, parse)
+
+
+async def fetch_kariera(client: httpx.AsyncClient, cfg: Config) -> list[Job]:
+    return await _searches(client, cfg, cfg.sources.kariera_urls, _path_page, parse_kariera)
 
 
 async def fetch_telegram(client: httpx.AsyncClient, cfg: Config) -> list[Job]:
@@ -793,7 +993,7 @@ async def _telegram_channel(client: httpx.AsyncClient, name: str, cfg: Config) -
     params: dict[str, int] = {}
     for _ in range(cfg.sources.telegram_pages):
         page = await _page(client, f"https://t.me/s/{name}", **params)
-        jobs += parse_telegram(page, cfg.title.require_any)
+        jobs += parse_telegram(page, cfg.title.require_any, cfg.bridge.role_terms)
         ids = [int(n) for n in _TG_POST_ID.findall(page)]
         times = [t for t in map(parse_date, _TG_TIME.findall(page)) if t]
         if not ids or min(ids) == params.get("before") or (times and min(times) < since):
@@ -817,7 +1017,10 @@ SOURCES: dict[str, Fetcher] = {
     "dou": fetch_dou,
     "dou_cy": fetch_dou_cy,
     "djinni": fetch_djinni,
+    "workable": fetch_workable,
     "ergodotisi": fetch_ergodotisi,
+    "carierista": fetch_carierista,
+    "kariera": fetch_kariera,
     "telegram": fetch_telegram,
 }
 
@@ -853,14 +1056,20 @@ async def _djinni_details(client: httpx.AsyncClient, job: Job, now: datetime) ->
     return parse_djinni_page(await _page(client, job.url), now)
 
 
-async def _ergodotisi_details(client: httpx.AsyncClient, job: Job, now: datetime) -> dict:
-    return parse_ergodotisi_page(await _page(client, job.url))
+async def _ld_details(client: httpx.AsyncClient, job: Job, now: datetime) -> dict:
+    return parse_ld_page(await _page(client, job.url))
+
+
+async def _kariera_details(client: httpx.AsyncClient, job: Job, now: datetime) -> dict:
+    return parse_kariera_page(await _page(client, job.url))
 
 
 # Boards whose feeds miss what screening needs, and how to read it from a job's own page.
 ENRICHERS: dict[str, Callable[[httpx.AsyncClient, Job, datetime], Awaitable[dict]]] = {
     "djinni": _djinni_details,
-    "ergodotisi": _ergodotisi_details,
+    "ergodotisi": _ld_details,
+    "carierista": _ld_details,
+    "kariera": _kariera_details,
 }
 PAGE_REQUESTS_AT_ONCE = 4
 

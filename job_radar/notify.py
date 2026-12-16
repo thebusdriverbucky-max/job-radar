@@ -12,8 +12,13 @@ from .models import Candidate, by_section
 from .sources import LABELS, SourceResult
 
 TELEGRAM_LIMIT = 3900  # the API allows 4096 characters per message
-HEADINGS = {"remote": "Remote", "cyprus": "Cyprus", "gigs": "Gigs"}
-_COUNTED = {"remote": ("remote", "remote"), "cyprus": ("Cyprus", "Cyprus"), "gigs": ("gig", "gigs")}
+HEADINGS = {"remote": "Remote", "cyprus": "Cyprus", "bridge": "Bridge: Cyprus, not dev", "gigs": "Gigs"}
+_COUNTED = {
+    "remote": ("remote", "remote"),
+    "cyprus": ("Cyprus", "Cyprus"),
+    "bridge": ("bridge", "bridge"),
+    "gigs": ("gig", "gigs"),
+}
 
 
 @dataclass
@@ -34,7 +39,7 @@ class Summary:
         return [(name, cands) for name, cands in by_section(self.digest).items() if cands]
 
     def counts(self, sep: str = " · ") -> str:
-        """"5 remote · 1 Cyprus · 2 gigs", or "" when the digest is empty."""
+        """"5 remote · 1 Cyprus · 2 bridge · 2 gigs", or "" when the digest is empty."""
         return sep.join(_count(name, len(cands)) for name, cands in self.sections())
 
     def stats(self) -> str:
@@ -110,7 +115,7 @@ def _telegram_dismissed(cands: list[Candidate], limit: int) -> str:
     for n, cand in enumerate(ranked):
         job = cand.job
         company = f" — {esc(job.company[:40])}" if job.company else ""
-        where = " · Cyprus" if job.track == "cyprus" else " · gig" if cand.gig else ""
+        where = {"cyprus": " · Cyprus", "bridge": " · bridge", "gigs": " · gig"}.get(cand.section, "")
         part = f'fit {cand.fit} · <a href="{esc(job.url)}">{esc(job.title[:90])}</a>{company}{where}'
         if cand.reason:
             part += f"\n<i>{esc(cand.reason[:150])}</i>"

@@ -68,6 +68,23 @@ class CyprusConfig(Section):
     max_results: int = 8
 
 
+class BridgeConfig(Section):
+    roles: list[KeywordGroup] = []   # a title needs a term from one group, worth 2x that group's weight
+    reject_titles: list[str] = []
+    other_languages: list[str] = []  # required ones rule a job out
+    reject_phrases: list[str] = []
+    keywords: list[KeywordGroup] = []
+    warn_terms: list[str] = []       # allowed, but a point off the fit
+    max_years: int = 2
+    min_score: int = 2
+    max_jobs: int = 4
+    max_results: int = 5
+
+    @property
+    def role_terms(self) -> list[str]:
+        return [term for group in self.roles for term in group.terms]
+
+
 class SourcesConfig(Section):
     disabled: list[str] = []
     himalayas_queries: list[str] = []
@@ -77,6 +94,10 @@ class SourcesConfig(Section):
     dou_cyprus_feeds: list[str] = []
     djinni_feeds: list[str] = []
     ergodotisi_urls: list[str] = []
+    workable_urls: list[str] = []
+    carierista_urls: list[str] = []
+    kariera_urls: list[str] = []
+    search_pages: int = 3
     telegram_channels: list[str] = []
     telegram_pages: int = 4
     detail_pages: int = 40
@@ -102,6 +123,7 @@ class Config(Section):
     seniority: SeniorityConfig = Field(default_factory=SeniorityConfig)
     gigs: GigsConfig = Field(default_factory=GigsConfig)
     cyprus: CyprusConfig = Field(default_factory=CyprusConfig)
+    bridge: BridgeConfig = Field(default_factory=BridgeConfig)
     sources: SourcesConfig = Field(default_factory=SourcesConfig)
     llm: LlmConfig = Field(default_factory=LlmConfig)
 

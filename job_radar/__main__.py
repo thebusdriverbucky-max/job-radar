@@ -52,16 +52,22 @@ def pages_to_read(jobs: list[Job], cfg: Config, now: datetime) -> list[Job]:
 
 
 def pick_shortlist(candidates: list[Candidate], cfg: Config) -> list[Candidate]:
-    """The best of each section for the LLM: gigs and Cyprus get their own slots, remote jobs the rest."""
+    """The best of each section for the LLM: Cyprus, bridge and gigs get their own slots, remote jobs the rest."""
     groups = by_section(candidates)
-    cyprus, gigs = groups["cyprus"][: cfg.cyprus.max_jobs], groups["gigs"][: cfg.gigs.max_jobs]
-    remote = groups["remote"][: max(0, cfg.llm.max_jobs - len(cyprus) - len(gigs))]
-    return [*remote, *cyprus, *gigs]
+    slots = {"cyprus": cfg.cyprus.max_jobs, "bridge": cfg.bridge.max_jobs, "gigs": cfg.gigs.max_jobs}
+    picked = {name: groups[name][:n] for name, n in slots.items()}
+    picked["remote"] = groups["remote"][: max(0, cfg.llm.max_jobs - sum(map(len, picked.values())))]
+    return [cand for name in SECTIONS for cand in picked[name]]
 
 
 def pick_digest(kept: list[Candidate], cfg: Config) -> list[Candidate]:
     """Up to each section's own limit, sections in digest order."""
-    limits = {"remote": cfg.run.max_results, "cyprus": cfg.cyprus.max_results, "gigs": cfg.gigs.max_results}
+    limits = {
+        "remote": cfg.run.max_results,
+        "cyprus": cfg.cyprus.max_results,
+        "bridge": cfg.bridge.max_results,
+        "gigs": cfg.gigs.max_results,
+    }
     groups = by_section(kept)
     return [cand for name in SECTIONS for cand in groups[name][: limits[name]]]
 

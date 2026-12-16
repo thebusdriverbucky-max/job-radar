@@ -141,6 +141,103 @@ min_score = 3
 max_jobs = 5     # of the LLM's [llm].max_jobs
 max_results = 8
 
+[bridge]
+# Cyprus jobs outside development, for income and local experience while the dev search goes on:
+# entry level, languages the candidate speaks, the same place rules as [cyprus]. A Cyprus job whose
+# title isn't a dev role gets a second look here; it needs a role from one of these groups, which is
+# worth 2x the group's weight.
+roles = [
+  { terms = [  # IT-adjacent
+    "technical support", "tech support", "it support", "helpdesk", "help desk", "service desk", "support engineer",
+    "application support", "product support", "it technician", "it assistant", "it officer", "it administrator",
+    "system administrator", "systems administrator", "database administrator", "qa", "quality assurance", "tester",
+    "software testing", "implementation", "integration", "onboarding", "crm", "e-commerce", "ecommerce",
+    "website administrator", "web administrator", "seo", "business analyst", "data analyst", "sourcer",
+    "talent sourcer", "recruiter", "recruitment", "talent acquisition", "тестировщик", "тестувальник", "рекрутер",
+  ], weight = 3 },
+  { terms = [  # a law degree, payments, marketing and support in the languages the candidate speaks
+    "kyc", "aml", "compliance", "due diligence", "legal assistant", "paralegal", "legal support", "legal secretary",
+    "corporate administrator", "corporate services", "fund administrator", "back office", "back-office", "payments",
+    "payment", "chargeback", "fraud", "digital marketing", "marketing assistant", "marketing coordinator",
+    "social media", "content manager", "content editor", "content moderator", "customer support",
+    "customer service", "customer care", "customer experience",
+    "customer success", "client support", "client services", "player support", "live chat", "chat support",
+    "support agent", "support specialist", "support officer", "саппорт", "поддержка", "поддержки", "підтримка",
+    "підтримки",
+  ], weight = 2 },
+  { terms = [  # office work, field research, airport shifts, driving with a category B licence
+    "office administrator", "office assistant", "office coordinator", "administrative", "administration",
+    "administrator", "admin assistant", "personal assistant", "executive assistant", "secretary", "receptionist",
+    "front desk", "data entry", "data collection", "price collection", "market research", "research assistant",
+    "hr assistant", "hr coordinator", "hr administrator", "operations assistant", "operations coordinator",
+    "coordinator", "dispatcher", "merchandiser", "passenger", "check-in", "ground staff", "ground handling",
+    "driver", "chauffeur", "администратор", "адміністратор", "ассистент", "асистент", "помощник", "помічник",
+    "секретарь", "секретар", "офис-менеджер", "офіс-менеджер", "оператор", "координатор", "диспетчер",
+    "водитель", "водій",
+  ], weight = 1 },
+]
+# A title with any of these is dropped: above entry level, sales targets, licensed or floor jobs, couriers.
+reject_titles = [
+  "senior", "sr", "lead", "head", "director", "chief", "principal", "vp",
+  "sales", "salesperson", "retention", "conversion", "telesales", "telemarketing", "outbound", "cold calling",
+  "brand ambassador", "business development", "account executive", "promoter",
+  "accountant", "accounting", "accounts", "audit", "auditor", "tax", "bookkeeper", "bookkeeping",
+  "lawyer", "advocate", "attorney", "solicitor",
+  "nurse", "nursing", "doctor", "physician", "pharmacist", "dentist", "dental", "physiotherapist", "therapist",
+  "veterinary", "caregiver", "carer", "teacher", "lecturer", "tutor",
+  "waiter", "waitress", "bartender", "barista", "chef", "cook", "kitchen", "housekeeping", "housekeeper",
+  "cleaner", "cleaning", "maid", "nanny", "babysitter", "cashier", "shop", "store", "warehouse", "stockroom",
+  "forklift", "security guard",
+  "courier", "rider", "delivery driver", "delivery rider", "delivery agent", "truck", "lorry", "hgv", "bus",
+  "coach", "taxi",
+  "продавец", "продавець", "продаж", "продажам", "продажи", "продажу", "повар", "кухар", "официант", "официантка",
+  "офіціант", "бармен", "бариста", "курьер", "кур'єр", "уборщица", "уборщик", "прибиральниця", "горничная",
+  "покоївка", "няня", "сиделка", "мастер", "майстер", "кассир", "касир", "грузчик", "вантажник", "старший",
+  "руководитель", "керівник", "директор",
+]
+# Languages the candidate doesn't speak: one in the title, or required in the text ("fluent Greek",
+# "Greek is a must"), drops the job; "Greek is an advantage" doesn't. So does a title or text written in Greek.
+other_languages = [
+  "greek", "german", "italian", "french", "spanish", "portuguese", "dutch", "danish", "swedish", "norwegian",
+  "finnish", "polish", "czech", "slovak", "hungarian", "romanian", "bulgarian", "serbian", "croatian", "turkish",
+  "arabic", "hebrew", "farsi", "persian", "hindi", "chinese", "mandarin", "cantonese", "japanese", "korean",
+  "thai", "vietnamese", "indonesian", "malay", "georgian", "nordic", "scandinavian", "dach",
+]
+# Anywhere in the posting, these drop it: driving licences other than category B, unpaid work.
+reject_phrases = [
+  "category c", "category d", "c licence", "c license", "c1 licence", "c1 license", "hgv licence", "hgv license",
+  "truck licence", "truck license", "truck driving licence", "bus licence", "bus driving licence", "taxi licence",
+  "taxi license", "professional driving licence", "professional driving license", "motorbike licence",
+  "motorcycle licence", "motorcycle license", "own motorbike", "own motorcycle", "unpaid",
+]
+keywords = [
+  { terms = [
+    "entry level", "entry-level", "junior", "graduate", "trainee", "no experience", "no prior experience",
+    "no previous experience", "training provided", "full training", "on-the-job training", "без опыта", "без досвіду",
+  ], weight = 2 },
+  { terms = ["russian", "ukrainian", "русский", "русского", "украинский", "українська", "української"], weight = 2 },
+  { terms = [
+    "software", "saas", "technical", "tech", "fintech", "crm", "zendesk", "freshdesk", "intercom", "hubspot", "jira",
+    "salesforce", "sql", "api", "html",
+  ], weight = 2 },
+  { terms = ["law degree", "degree in law", "legal background", "llb", "gdpr", "due diligence"], weight = 2 },
+  { terms = [
+    "driving licence", "driving license", "driver's licence", "driver's license", "own car", "own vehicle",
+    "водительские права", "права категории",
+  ], weight = 1 },
+  { terms = ["ms office", "microsoft office", "excel", "google sheets", "google workspace"], weight = 1 },
+  { terms = ["english"], weight = 1 },
+]
+# Allowed, but each job with one of these loses a point of LLM fit and shows "⚠ <term>".
+warn_terms = [
+  "igaming", "i-gaming", "casino", "betting", "sportsbook", "gambling", "forex", "cfd", "binary options",
+  "adult entertainment", "adult content", "webcam",
+]
+max_years = 2    # more years of experience asked for drop the job
+min_score = 2    # any role will do: the score only decides which jobs get the LLM's slots first
+max_jobs = 4     # of the LLM's [llm].max_jobs
+max_results = 5
+
 [sources]
 disabled = []  # e.g. ["hn_jobs", "djinni"]; names are listed in job_radar/sources.py
 himalayas_queries = ["typescript", "next.js", "react", "node.js", "llm"]
@@ -168,11 +265,25 @@ djinni_feeds = [
   "https://djinni.co/jobs/rss/?primary_keyword=JavaScript&employment=remote",
   "https://djinni.co/jobs/rss/?primary_keyword=React.js&employment=remote",
 ]
-ergodotisi_urls = ["https://ergodotisi.com/en-CY/jobs?categories%5B%5D=88269507"]  # Software Engineering
-telegram_channels = ["cyithr"]  # public channels, read through the t.me/s/ web preview
+ergodotisi_urls = [
+  "https://ergodotisi.com/en-CY/jobs?categories%5B%5D=88269507",       # Software Engineering
+  "https://ergodotisi.com/en-CY/jobs?cities%5B%5D=15372911",           # every job in Larnaca, for [bridge]
+  "https://ergodotisi.com/en-CY/jobs?work_arrangements%5B%5D=remote",  # every remote job
+]
+workable_urls = [  # one page each, the newest 20 or so
+  "https://jobs.workable.com/search/cy",
+  "https://jobs.workable.com/search/cy/remote-jobs",
+]
+carierista_urls = [
+  "https://www.carierista.com/en/jobs/search/larnaca",
+  "https://www.carierista.com/en/jobs/search/any/technology-it-telecommunications",
+]
+kariera_urls = ["https://kariera.com.cy/jobs/"]
+search_pages = 3  # ergodotisi, Carierista and Kariera: pages per search, fewer once they reach max_age_days
+telegram_channels = ["cyithr", "businessjur", "opento_cyprus"]  # public channels, read through the t.me/s/ web preview
 telegram_pages = 4              # about 20 posts per page
-# Djinni and ergodotisi feeds leave out the years, countries and first publication date,
-# so the most promising jobs get their page fetched, at most this many per run.
+# Djinni, ergodotisi, Carierista and Kariera lists leave out the text, years, countries or first publication
+# date, so the most promising jobs get their page fetched, at most this many per run.
 detail_pages = 40
 
 [llm]

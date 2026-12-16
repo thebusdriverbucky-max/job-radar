@@ -11,7 +11,7 @@ from job_radar.config import Config
 from job_radar.llm import Verdict, apply, excerpt, rank, text_per_job
 from job_radar.models import Candidate, Job
 from job_radar.notify import TELEGRAM_LIMIT, Summary, pack_messages, send_telegram, telegram_messages
-from job_radar.sources import enrich, fetch_ergodotisi
+from job_radar.sources import enrich, fetch_carierista, fetch_ergodotisi
 from job_radar.state import SeenJobs
 
 NOW = datetime(2026, 11, 1, 12, tzinfo=UTC)
@@ -103,6 +103,29 @@ def test_search_url_keeps_its_filter():
     assert urls == [url]
 
 
+def test_searches_page_on_until_postings_get_old():
+    asked = []
+
+    def handler(request):
+        asked.append(str(request.url))
+        n = int(request.url.params.get("page", 1))
+        ago = {1: "1 day ago", 2: "2 days ago", 3: "5 days ago"}[n]
+        cards = CARIERISTA_CARD.format(n=n, ago=ago) + CARIERISTA_CARD.format(n=n + 10, ago=ago)
+        return httpx.Response(200, text=cards)
+
+    cfg = Config.model_validate({"sources": {
+        "carierista_urls": ["https://www.carierista.com/en/jobs/search/larnaca"], "search_pages": 9,
+    }})
+    jobs = call_with(handler, fetch_carierista, cfg)
+    assert [j.id for j in jobs] == ["1", "11", "2", "12", "3", "13"]  # page 3 reached older postings: no page 4
+    assert asked[1:] == ["https://www.carierista.com/en/jobs/search/larnaca?page=2",
+                         "https://www.carierista.com/en/jobs/search/larnaca?page=3"]
+
+
+CARIERISTA_CARD = """<div class="job-card "><div class="job-meta"><span>{ago}</span></div>
+<a href="https://www.carierista.com/en/jobs/{n}/support" class="job-title">Support {n}</a></div>"""
+
+
 def test_apply_ranks_by_fit_and_splits_off_low_fit():
     a, b, c = (Candidate(job(name, title=name), score=score) for name, score in (("a", 9), ("b", 7), ("c", 8)))
     verdicts = {a.job.key: Verdict(id="j1", fit=3), b.job.key: Verdict(id="j2", fit=8)}
@@ -126,19 +149,29 @@ def cyprus(job_id: str) -> Candidate:
     return Candidate(job(job_id, title=job_id, track="cyprus"))
 
 
-def test_shortlist_keeps_slots_for_cyprus_and_gigs():
-    cfg = Config.model_validate({"llm": {"max_jobs": 4}, "cyprus": {"max_jobs": 2}, "gigs": {"max_jobs": 1}})
+def bridge(job_id: str) -> Candidate:
+    return Candidate(job(job_id, title=job_id, track="cyprus"), bridge=True)
+
+
+def test_shortlist_keeps_slots_for_cyprus_bridge_and_gigs():
+    cfg = Config.model_validate({
+        "llm": {"max_jobs": 5}, "cyprus": {"max_jobs": 2}, "bridge": {"max_jobs": 1}, "gigs": {"max_jobs": 1},
+    })
     remote = [Candidate(job(f"r{i}", title=f"r{i}")) for i in range(5)]
     gigs = [Candidate(job(f"g{i}", title=f"g{i}"), gig=True) for i in range(2)]
-    shortlist = pick_shortlist([*gigs, *remote, *(cyprus(f"c{i}") for i in range(3))], cfg)
-    assert [c.job.id for c in shortlist] == ["r0", "c0", "c1", "g0"]
+    others = [*(cyprus(f"c{i}") for i in range(3)), *(bridge(f"b{i}") for i in range(2))]
+    shortlist = pick_shortlist([*gigs, *remote, *others], cfg)
+    assert [c.job.id for c in shortlist] == ["r0", "c0", "c1", "b0", "g0"]
 
 
 def test_digest_takes_each_section_up_to_its_limit():
-    cfg = Config.model_validate({"run": {"max_results": 1}, "cyprus": {"max_results": 1}, "gigs": {"max_results": 2}})
-    kept = [Candidate(job("g", title="g"), gig=True), Candidate(job("r1", title="r1")), cyprus("c1"),
-            Candidate(job("r2", title="r2")), cyprus("c2")]
-    assert [c.job.id for c in pick_digest(kept, cfg)] == ["r1", "c1", "g"]
+    cfg = Config.model_validate({
+        "run": {"max_results": 1}, "cyprus": {"max_results": 1}, "bridge": {"max_results": 1},
+        "gigs": {"max_results": 2},
+    })
+    kept = [Candidate(job("g", title="g"), gig=True), bridge("b1"), Candidate(job("r1", title="r1")), cyprus("c1"),
+            Candidate(job("r2", title="r2")), cyprus("c2"), bridge("b2")]
+    assert [c.job.id for c in pick_digest(kept, cfg)] == ["r1", "c1", "b1", "g"]
 
 
 def test_verdict_rounds_and_clamps_fit():
@@ -197,6 +230,20 @@ def test_telegram_digest_has_sections_and_flags():
     assert "Acme · Larnaca · hybrid" in message and "score 3" in message
     assert message.index("<b>Cyprus</b>") < message.index("<b>Gigs</b>")
     assert "job pages: 4" in summary.stats() and "digest: 1 remote + 1 Cyprus + 1 gig" in summary.stats()
+
+
+def test_bridge_jobs_get_their_own_section():
+    local = Candidate(job("c", title="Node Developer", track="cyprus"), fit=7)
+    side = Candidate(job("b", title="Customer Support", track="cyprus", work_mode="on-site"), bridge=True, fit=6,
+                     warnings=["igaming"])
+    turned_down = Candidate(job("t", title="KYC Analyst", track="cyprus"), bridge=True, fit=2)
+    summary = Summary(sources=[], new=3, rejected=Counter(), shortlisted=3, llm_used=True,
+                      dismissed=[turned_down], digest=[side, local])
+    [message] = telegram_messages(summary)
+    assert message.startswith("<b>Job Radar</b> · 1 Cyprus · 1 bridge\n\n<b>Cyprus</b>")
+    assert message.index("<b>Cyprus</b>") < message.index("<b>Bridge: Cyprus, not dev</b>")
+    assert "Acme · on-site" in message and "fit 6/10 · ⚠ igaming" in message
+    assert "KYC Analyst</a> — Acme · bridge" in message
 
 
 def test_empty_digest_message():
@@ -293,14 +340,16 @@ def test_rank_tells_the_llm_what_the_board_says(monkeypatch):
     shortlist = [
         Candidate(job("a", track="cyprus", work_mode="hybrid", level="Mid-Level", min_years=0)),
         Candidate(job("b", title="AI Trainer"), gig=True),
+        Candidate(job("c", title="Customer Support", track="cyprus"), bridge=True),
     ]
     call_with(handler, rank, shortlist, Config())
-    cyprus_job, gig = json.loads(bodies[0]["messages"][1]["content"])
+    cyprus_job, gig, side_job = json.loads(bodies[0]["messages"][1]["content"])
     assert {k: cyprus_job[k] for k in ("track", "format", "level", "years")} == {
         "track": "cyprus", "format": "hybrid", "level": "Mid-Level", "years": 0,
     }
     assert "gig" not in cyprus_job
     assert gig["gig"] is True and not {"track", "format", "level", "years"} & gig.keys()
+    assert side_job["track"] == "bridge"
 
 
 def test_rank_falls_back_when_the_llm_fails(monkeypatch):

@@ -13,13 +13,17 @@ from job_radar.sources import (
     parse_day,
     parse_djinni_page,
     parse_dou,
+    parse_carierista,
     parse_ergodotisi,
-    parse_ergodotisi_page,
     parse_himalayas,
     parse_hn_comments,
     parse_jobicy,
+    parse_kariera,
+    parse_kariera_page,
+    parse_ld_page,
     parse_remoteok,
     parse_telegram,
+    parse_workable,
     split_dou_salary,
     split_dou_title,
     split_wwr_title,
@@ -295,10 +299,10 @@ def test_parse_ergodotisi_page_reads_json_ld():
          "experienceRequirements": {"@type": "OccupationalExperienceRequirements", "monthsOfExperience": 36}},
     ]}
     page = f'<script type="application/ld+json">{json.dumps(ld)}</script>'
-    assert parse_ergodotisi_page(page) == {
+    assert parse_ld_page(page) == {
         "description": "React & Node\nOffice in Larnaca", "posted_at": NOON, "company": "Acme Ltd", "min_years": 3,
     }
-    assert parse_ergodotisi_page("<html>no data</html>") == {}
+    assert parse_ld_page("<html>no data</html>") == {}
 
 
 TELEGRAM_PAGE = """
@@ -323,3 +327,116 @@ def test_parse_telegram_posts():
     assert dev.tags == ["vacancy", "frontend", "TypeScript"]
     assert dev.description == "Vacancy: Frontend Developer (React)\nLarnaca, Cyprus\nWe're on TypeScript, Next.js and C#!"
     assert (other.title, other.location, other.posted_at) == ("Hiring in Limassol", "Limassol, office", None)
+
+
+def test_parse_telegram_falls_back_to_other_roles_for_the_headline():
+    page = TELEGRAM_PAGE.replace("Hiring in Limassol<br/>", "Hiring in Limassol<br/>Customer Support Agent<br/>")
+    _, other = parse_telegram(page, ["developer"], ["customer support"])
+    assert other.title == "Customer Support Agent"
+    page = page.replace('<b><i class="emoji">', 'Our customer support team grows too<br/><b><i class="emoji">', 1)
+    dev, _ = parse_telegram(page, ["developer"], ["customer support"])
+    assert dev.title == "Frontend Developer (React)"  # a developer role wins over an earlier line naming another
+    duties = page.replace("Customer Support Agent<br/>", "Sales Lead<br/>- Customer support for VIPs<br/>")
+    assert parse_telegram(duties, ["developer"], ["customer support"])[1].title == "Hiring in Limassol"
+
+
+def workable_page(*jobs: dict) -> str:
+    state = {"api/v2/user": {"status": 401}, "api/v1/jobs": {"status": 200, "data": {"jobs": list(jobs)}}}
+    return f"<script>window.jobBoard = {{ supportedLanguages: [], initialState: {json.dumps(state)}, x: 1 }};</script>"
+
+
+def workable_job(title: str, place: str, **extra) -> dict:
+    return {
+        "id": f"{title}-{place}", "title": title, "url": f"https://jobs.workable.com/view/{place}",
+        "description": "<p>Help our users &amp; partners.</p>", "requirementsSection": "<ul><li>English</li></ul>",
+        "created": "2026-10-30T12:00:00.000Z", "workplace": "on_site", "employmentType": "Full-time",
+        "locations": [place], "department": "Operations", "company": {"title": "Acme"}, **extra,
+    }
+
+
+def test_parse_workable_reads_the_embedded_results():
+    support, remote = parse_workable(workable_page(
+        workable_job("Support Agent", "Limassol, Limassol, Cyprus"),
+        workable_job("Support Agent", "Larnaca, Larnaca, Cyprus"),  # the same job in another town
+        workable_job("SEO Specialist", "TELECOMMUTE", workplace="remote", locations=["TELECOMMUTE", "Cyprus"]),
+    ))
+    assert (support.key, support.title, support.company, support.url) == (
+        "workable:Support Agent-Limassol, Limassol, Cyprus", "Support Agent", "Acme",
+        "https://jobs.workable.com/view/Limassol, Limassol, Cyprus",
+    )
+    assert (support.location, support.work_mode, support.employment, support.tags) == (
+        "Limassol, Cyprus, Larnaca", "on-site", "Full-time", ["Operations"],
+    )
+    assert support.description == "Help our users & partners.\nEnglish"
+    assert (support.posted_at, support.track) == (NOON, "cyprus")
+    assert (remote.location, remote.work_mode) == ("Cyprus", "remote")
+    assert parse_workable("<html>no state</html>") == []
+    assert parse_workable("initialState: {broken") == []
+
+
+CARIERISTA_PAGE = """
+<div class="job-card promoted ">
+  <div class="job-top"><div class="job-meta"><span>2 weeks ago</span><span class="dot"></span>
+    <span><i class="fa-solid fa-eye"></i> 2387</span></div><span class="promoted-badge">Promoted</span></div>
+  <a href="https://www.carierista.com/en/jobs/124013/facilities-technician?promoted=4846&amp;utm_source=carierista" \
+class="job-title">Facilities Technician</a>
+  <div class="job-details"><span class="job-type">Salary not disclosed</span><span class="job-type">Full time</span>
+    <span class="job-location"><i class="fa-solid fa-location-dot"></i> Limassol, Larnaca, Paphos... </span></div>
+  <div class="job-tags"><a href="/x" class="job-tag">Technical &amp; Skilled Trades</a></div>
+  <div class="job-footer"><a href="/partners/170" class="job-company"><div class="company-info">
+    <div class="company-name">Cablenet</div></div></a></div>
+</div>
+<div class="job-card ">
+  <div class="job-top"><div class="job-meta"><span>7 hours ago</span></div></div>
+  <a href="https://www.carierista.com/en/jobs/124814/receptionist" class="job-title">Receptionist</a>
+  <div class="job-details"><span class="job-salary">&euro; 1,500 - 1,700 / month</span>
+    <span class="job-type">Part time / On site</span><span class="job-location">Larnaca</span></div>
+</div>
+<div class="job-card">an ad</div>
+"""
+
+
+def test_parse_carierista_cards():
+    promoted, receptionist = parse_carierista(CARIERISTA_PAGE, NOON)
+    assert (promoted.key, promoted.url, promoted.company, promoted.location) == (
+        "carierista:124013", "https://www.carierista.com/en/jobs/124013/facilities-technician", "Cablenet",
+        "Limassol, Larnaca, Paphos...",
+    )
+    assert (promoted.salary, promoted.employment, promoted.tags) == ("", "Full time", ["Technical & Skilled Trades"])
+    assert (promoted.posted_at, promoted.track) == (NOON - timedelta(days=14), "cyprus")
+    assert (receptionist.salary, receptionist.employment, receptionist.work_mode, receptionist.location) == (
+        "€ 1,500 - 1,700 / month", "Part time", "on-site", "Larnaca",
+    )
+    assert receptionist.posted_at == NOON - timedelta(hours=7)
+
+
+KARIERA_PAGE = """
+<article class="loadmore-item noo_job style-1 post-102814 type-noo_job job_location-nicosia" \
+data-url="https://kariera.com.cy/jobs/office-administrator-37/" data-marker="false">
+  <h3 class="loop-item-title notranslate" style="width:92%;">
+    <a href="https://kariera.com.cy/jobs/office-administrator-37/" title="x">OFFICE ADMINISTRATOR</a></h3>
+  <p class="content-meta"><span class="job-company" > <a href="/employers/x/"><span >Coffee Island</span></a></span>
+  <span class="job-type"><a href="/job-type/full-time/"><i class="fa fa-bookmark"></i><span>Full Time</span></a></span>
+  <span class="job-location" itemprop="jobLocation"><i class="fas fa-map-marker"></i>
+  <a href="https://kariera.com.cy/job-location/nicosia/"><em>Nicosia</em></a></span>
+  <span class="job-date"><time class="entry-date" datetime="2026-10-30T14:00:00+02:00">
+  <span class="job-date__closing">January 14, 2027</span></time></span>
+  <span class="job-category"><i class="fas fa-star"></i>
+  <a href="/job-category/business-administration/" title="View all"> Business Administration</a></span></p>
+</article>
+<article class="loadmore-item">no job here</article>
+"""
+
+
+def test_parse_kariera_cards_and_pages():
+    [admin] = parse_kariera(KARIERA_PAGE)
+    assert (admin.key, admin.title, admin.company, admin.url) == (
+        "kariera:102814", "OFFICE ADMINISTRATOR", "Coffee Island",
+        "https://kariera.com.cy/jobs/office-administrator-37/",
+    )
+    assert (admin.location, admin.employment, admin.tags, admin.posted_at, admin.track) == (
+        "Nicosia", "Full Time", ["Business Administration"], NOON, "cyprus",
+    )
+    page = '<div itemprop="description"><p>Run the office.</p><p>English.</p>\n</div>\n<div class="job-action">'
+    assert parse_kariera_page(page) == {"description": "Run the office.\nEnglish."}
+    assert parse_kariera_page("<html></html>") == {}

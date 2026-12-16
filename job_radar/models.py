@@ -8,7 +8,7 @@ from typing import Self
 
 from pydantic import BaseModel
 
-SECTIONS = ("remote", "cyprus", "gigs")  # digest sections, in the order they're sent
+SECTIONS = ("remote", "cyprus", "bridge", "gigs")  # digest sections, in the order they're sent
 
 
 class Job(BaseModel):
@@ -59,6 +59,7 @@ class Candidate:
     notes: list[str] = field(default_factory=list)     # how the score was built, for tuning
     rejected: str = ""                                  # "<rule>: <detail>" once screened out
     gig: bool = False                                   # paid-per-task side work, e.g. AI training
+    bridge: bool = False                                # a Cyprus job outside development, see [bridge]
     bonus: list[str] = field(default_factory=list)     # terms that raise the fit, e.g. "stripe"
     fit_bonus: int = 0                                  # points they add to a passing fit
     warnings: list[str] = field(default_factory=list)  # each one takes a point off the fit
@@ -67,8 +68,8 @@ class Candidate:
 
     @property
     def section(self) -> str:
-        """Digest section: "remote", "gigs" or "cyprus"."""
-        return "gigs" if self.gig else self.job.track
+        """Digest section: "remote", "cyprus", "bridge" or "gigs"."""
+        return "gigs" if self.gig else "bridge" if self.bridge else self.job.track
 
     def add(self, points: int, note: str) -> None:
         self.score += points

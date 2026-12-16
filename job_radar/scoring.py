@@ -5,7 +5,7 @@ from collections import Counter
 from datetime import UTC, datetime, timedelta
 from functools import cache
 
-from .config import Config, CyprusConfig, GigsConfig, LocationConfig, SeniorityConfig, TitleConfig
+from .config import Config, CyprusConfig, GigsConfig, KeywordGroup, LocationConfig, SeniorityConfig, TitleConfig
 from .models import Candidate, Job
 
 REPLY_DAYS = 30  # a recruiter silent for longer than this probably won't answer
@@ -161,11 +161,67 @@ def cyprus_problem(job: Job, cfg: CyprusConfig) -> str:
     return "unknown"
 
 
+# --- Languages a posting requires ------------------------------------------------------
+
+_GREEK = re.compile(r"[\u0370-\u03ff\u1f00-\u1fff]")
+_LETTER = re.compile(r"[^\W\d_]")
+# A language in a sentence that says it's only a plus: "Greek will be considered an advantage".
+_LANGUAGE_WISH = re.compile(
+    r"advantage|asset|\bplus\b|desirable|preferred|preferabl|ideally|nice to have|beneficial|bonus|optional",
+    re.IGNORECASE,
+)
+
+
+def mostly_greek(text: str) -> bool:
+    """Over 2/3 Greek letters: a posting written in Greek expects Greek. One in Greek and English is about half."""
+    letters = _LETTER.findall(text)
+    return sum(1 for ch in letters if _GREEK.match(ch)) * 3 > len(letters) * 2
+
+
+@cache
+def _needs_language(language: str) -> re.Pattern[str]:
+    lang = re.escape(language)
+    also = r"(?:\w+\s*(?:,|and|&|/)\s*)?"  # "English and Greek", "English, Greek"
+    return re.compile(
+        # "fluent Greek", "excellent knowledge of English and Greek", "proficiency in Greek"
+        rf"(?:fluent|fluency|native|proficien\w*|excellent|very good|good|strong|full|perfect)"
+        rf"(?:\s+(?:[\w-]+\s+){{0,5}}?(?:in|of|with))?\s+(?:the\s+)?{also}{lang}(?!\w)"
+        # "Greek-speaking", "Greek speaker", "Greek native"
+        rf"|(?<!\w){lang}[\s-]+(?:speak\w*|native)"
+        # "Greek is a must", "Greek and English are essential", "Greek language is required"
+        rf"|(?<!\w){lang}(?:\s+(?:and|&)\s+\w+)?\s+(?:language\s+)?(?:skills\s+)?(?:is|are)\s+(?:a\s+)?"
+        rf"(?:must|required|essential|mandatory|necessary)",
+        re.IGNORECASE,
+    )
+
+
+def required_language(text: str, languages: list[str]) -> str | None:
+    """The first of `languages` the text asks for, unless its sentence calls it a plus."""
+    for language in languages:
+        for m in _needs_language(language).finditer(text):
+            start = max((b.end() for b in _CLAUSE.finditer(text, 0, m.start())), default=0)
+            end = next((b.start() for b in _CLAUSE.finditer(text, m.end())), len(text))
+            if not _LANGUAGE_WISH.search(text, start, end):
+                return language
+    return None
+
+
 # --- Screening -----------------------------------------------------------------------
 
 def screen(job: Job, cfg: Config, now: datetime | None = None) -> Candidate:
-    """Apply the hard rules, then add up keyword points. Check `.rejected` on the result."""
+    """Apply the hard rules, then add up keyword points. Check `.rejected` on the result.
+
+    A Cyprus job turned down for its title gets a second look as a bridge job, see screen_bridge.
+    """
     now = now or datetime.now(UTC)
+    cand = screen_dev(job, cfg, now)
+    if job.track == "cyprus" and cand.rejected.startswith("title:"):
+        return screen_bridge(job, cfg) or cand
+    return cand
+
+
+def screen_dev(job: Job, cfg: Config, now: datetime) -> Candidate:
+    """A developer job: stack, level, place and keywords."""
     cand = Candidate(job, gig=is_gig(job, cfg.gigs))
     title = job.title
     body = " ".join([job.description, job.employment, *job.tags])
@@ -192,16 +248,7 @@ def screen(job: Job, cfg: Config, now: datetime | None = None) -> Candidate:
         if job.work_mode in ("hybrid", "on-site"):
             return cand.reject("format", job.work_mode)
 
-    for group in cfg.keywords:
-        if term := find_any(title, group.terms):
-            cand.add(2 * group.weight, f"{term} (title)")
-        elif term := find_any(body, group.terms):
-            cand.add(group.weight, term)
-        else:
-            continue
-        if group.fit_bonus:
-            cand.bonus.append(term)
-            cand.fit_bonus += group.fit_bonus
+    add_keywords(cand, cfg.keywords, title, body)
     if region:
         cand.add(cfg.location.bonus, "location")
 
@@ -220,9 +267,68 @@ def screen(job: Job, cfg: Config, now: datetime | None = None) -> Candidate:
     return cand
 
 
+def screen_bridge(job: Job, cfg: Config) -> Candidate | None:
+    """A Cyprus job outside development, for income and local experience; None when its title names no role
+    from [bridge].roles. Same place rules as Cyprus developer jobs, entry level, languages the candidate speaks.
+    """
+    b, title = cfg.bridge, job.title
+    role = next(((group, term) for group in b.roles if (term := find_any(title, group.terms))), None)
+    if role is None:
+        return None
+    cand = Candidate(job, bridge=True)
+    body = " ".join([job.description, job.employment, *job.tags])
+
+    if mostly_greek(title):
+        return cand.reject("language", "Greek title")
+    if term := find_any(title, b.reject_titles):
+        return cand.reject("title", term)
+    if job.level and (term := find_any(job.level, b.reject_titles)):
+        return cand.reject("level", f"{term} (board level)")
+    if language := find_any(title, b.other_languages):
+        return cand.reject("language", language)
+    if mostly_greek(job.description):
+        return cand.reject("language", "Greek text")
+    if phrase := find_any(f"{title} {body}", b.reject_phrases):
+        return cand.reject("phrase", phrase)
+    if language := required_language(body, b.other_languages):
+        return cand.reject("language", language)
+    if problem := cyprus_problem(job, cfg.cyprus):
+        return cand.reject("format", problem)
+
+    group, term = role
+    cand.add(2 * group.weight, f"{term} (title)")
+    add_keywords(cand, b.keywords, _pattern(term).sub(" ", title), body)  # the role counts once
+
+    years = job.min_years if job.min_years is not None else required_years(body)
+    if years is not None and years > b.max_years:
+        return cand.reject("years", str(years))
+    if term := find_any(f"{title} {job.company} {body}", b.warn_terms):
+        cand.warnings.append(term)
+
+    if cand.score < min_score(cand, cfg):
+        return cand.reject("score", str(cand.score))
+    return cand
+
+
+def add_keywords(cand: Candidate, groups: list[KeywordGroup], title: str, body: str) -> None:
+    """Points per group: 2x its weight for a term in the title, 1x for one only in the text."""
+    for group in groups:
+        if term := find_any(title, group.terms):
+            cand.add(2 * group.weight, f"{term} (title)")
+        elif term := find_any(body, group.terms):
+            cand.add(group.weight, term)
+        else:
+            continue
+        if group.fit_bonus:
+            cand.bonus.append(term)
+            cand.fit_bonus += group.fit_bonus
+
+
 def min_score(cand: Candidate, cfg: Config) -> int:
     if cand.gig:
         return cfg.gigs.min_score
+    if cand.bridge:
+        return cfg.bridge.min_score
     return cfg.cyprus.min_score if cand.job.track == "cyprus" else cfg.run.min_score
 
 

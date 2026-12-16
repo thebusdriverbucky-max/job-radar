@@ -5,7 +5,15 @@ import pytest
 
 from job_radar.config import Config, load_config
 from job_radar.models import Job
-from job_radar.scoring import find_any, near_miss, region_verdict, required_years, screen
+from job_radar.scoring import (
+    find_any,
+    mostly_greek,
+    near_miss,
+    region_verdict,
+    required_language,
+    required_years,
+    screen,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 NOW = datetime(2026, 11, 1, 12, tzinfo=UTC)
@@ -21,7 +29,7 @@ CONFIG = Config.model_validate({
     ],
     "title": {
         "require_any": ["developer", "engineer"],
-        "reject_any": ["java", "ios", "react native"],
+        "reject_any": ["java", "ios", "react native", "qa"],
         "rescue_any": ["react"],
     },
     "location": {
@@ -45,6 +53,24 @@ CONFIG = Config.model_validate({
         "remote_words": ["remote"],
         "office_words": ["office", "on-site", "hybrid"],
         "min_score": 3,
+    },
+    "bridge": {
+        "roles": [
+            {"terms": ["technical support", "qa", "sourcer"], "weight": 3},
+            {"terms": ["customer support", "kyc"], "weight": 2},
+            {"terms": ["receptionist", "price collection", "driver"], "weight": 1},
+        ],
+        "reject_titles": ["senior", "retention", "waiter", "courier", "truck"],
+        "other_languages": ["greek", "german", "italian"],
+        "reject_phrases": ["category c"],
+        "keywords": [
+            {"terms": ["entry-level", "no experience"], "weight": 2},
+            {"terms": ["driving licence", "ms office"], "weight": 1},
+            {"terms": ["english"], "weight": 1},
+        ],
+        "warn_terms": ["igaming", "forex"],
+        "max_years": 2,
+        "min_score": 2,
     },
 })
 
@@ -199,3 +225,94 @@ def test_near_miss_is_short_only_by_what_the_page_may_add():
     assert not miss(description="React")                  # 3 + 2 is still short
     assert not miss(description="React. US only")         # ruled out for good
     assert miss(location="Larnaca", description="", track="cyprus")  # Cyprus pages add the full text
+
+
+# --- Bridge: Cyprus jobs outside development -------------------------------------------
+
+def cy(title: str, location="Larnaca", description="English", **extra) -> Job:
+    return job(title=title, location=location, description=description, track="cyprus", **extra)
+
+
+def test_bridge_takes_entry_level_jobs_outside_development():
+    # Two postings the candidate picked out by hand.
+    sourcer = screen(cy("Talent Sourcer", location="Nicosia, Cyprus", work_mode="remote",
+                        description="1+ years of recruitment experience. Fluent English."), CONFIG, NOW)
+    assert not sourcer.rejected and sourcer.bridge and sourcer.section == "bridge"
+    assert sourcer.notes == ["+6 sourcer (title)", "+1 english"]
+    collector = screen(cy("Entry-Level Price Collection Assistant", work_mode="on-site",
+                          description="No experience needed. MS Office, a driving licence, English."), CONFIG, NOW)
+    assert not collector.rejected
+    assert collector.score == 2 + 4 + 1 + 1  # role, entry level in the title, licence, English
+
+
+@pytest.mark.parametrize(("title", "extra", "rule"), [
+    ("Retention Agent - Customer Support", {}, "title: retention"),
+    ("Senior Technical Support Specialist", {}, "title: senior"),
+    ("Technical Support", {"level": "Senior-Level"}, "level: senior (board level)"),
+    ("Waiter / Receptionist", {}, "title: waiter"),
+    ("Courier / Driver", {}, "title: courier"),
+    ("Truck Driver", {}, "title: truck"),
+    ("Driver", {"description": "Category C licence. English."}, "phrase: category c"),
+    ("Λειτουργός Εξυπηρέτησης Πελατών / Τηλεφωνικό Κέντρο (Customer Support)", {}, "language: Greek title"),
+    ("Customer Support", {"description": "Εξυπηρέτηση πελατών στη Λάρνακα."}, "language: Greek text"),
+    ("Customer Support (Italian-speaking)", {}, "language: italian"),
+    ("Customer Support", {"description": "Fluent Greek is a must."}, "language: greek"),
+    ("Customer Support", {"location": "Limassol", "work_mode": "on-site"}, "format: on-site in limassol"),
+    ("Customer Support", {"description": "3+ years of experience in support."}, "years: 3"),
+])
+def test_bridge_rules(title, extra, rule):
+    assert screen(cy(title, **extra), CONFIG, NOW).rejected == rule
+
+
+def test_bridge_keeps_a_language_that_is_only_a_plus_and_warns_about_igaming():
+    text = "Fluent English. Greek will be considered an advantage. Join a leading iGaming operator."
+    cand = screen(cy("Customer Support", description=text), CONFIG, NOW)
+    assert not cand.rejected and cand.warnings == ["igaming"]
+
+
+def test_only_cyprus_jobs_get_a_bridge_look():
+    assert screen(job(title="Customer Support"), CONFIG, NOW).rejected == "title: not a dev role"
+    assert screen(cy("Barista"), CONFIG, NOW).rejected == "title: not a dev role"  # no bridge role either
+    qa = screen(cy("QA Engineer"), CONFIG, NOW)  # turned down as a developer job, taken as a bridge one
+    assert not qa.rejected and qa.bridge
+
+
+def test_bridge_counts_its_role_once():
+    kyc = {"terms": ["kyc"], "weight": 2}
+    cfg = Config.model_validate({"cyprus": {"local": ["larnaca"]}, "bridge": {"roles": [kyc], "keywords": [kyc]}})
+    cand = screen(cy("KYC Analyst", description="KYC checks."), cfg, NOW)
+    assert cand.notes == ["+4 kyc (title)", "+2 kyc"]  # the text still counts, the title only as the role
+
+
+@pytest.mark.parametrize(("text", "language"), [
+    ("Fluent in Greek and English", "greek"),
+    ("Fluent Greek", "greek"),
+    ("Excellent knowledge of English and Greek", "greek"),
+    ("Excellent command of the Greek and English languages", "greek"),
+    ("Excellent written and verbal communication skills in English and Greek", "greek"),
+    ("Proficiency in Greek, both written and spoken", "greek"),
+    ("Greek-speaking", "greek"),
+    ("Native Greek speaker", "greek"),
+    ("Greek is a must", "greek"),
+    ("Greek and English are essential", "greek"),
+    ("Greek language is required", "greek"),
+    ("Knowledge of Greek is an advantage", None),
+    ("Good knowledge of Greek will be considered an advantage", None),
+    ("Fluent English; Greek is a plus", None),
+    ("Fluent English and Greek (preferred)", None),
+    ("We are a Greek company with clients across Europe", None),
+    ("Fluent English and Russian", None),
+])
+def test_required_language(text, language):
+    assert required_language(text, ["greek", "german"]) == language
+
+
+@pytest.mark.parametrize(("text", "greek"), [
+    ("Υπάλληλος Γραφείου", True),
+    ("Secretary - Λειτουργός Γραμματειακής Υποστήριξης", True),
+    ("Remote Medical Secretary / Γραμματέας Ιατρείου", False),  # in both languages
+    ("Office Administrator", False),
+    ("", False),
+])
+def test_mostly_greek(text, greek):
+    assert mostly_greek(text) is greek
